@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:photo_manager/photo_manager.dart';
 
+import '../services/folder_videos.dart';
 import '../services/playback_store.dart';
 
 Future<double?> chooseSpeed(BuildContext context, double current) {
@@ -157,6 +158,16 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
               _FilterSavedSwitch(store),
+              ListTile(
+                title: const Text('Extra folders (.nomedia)'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => const _ExtraFolders(),
+                  ),
+                ),
+              ),
             ],
           );
         },
@@ -279,4 +290,68 @@ class _FolderPickerState extends State<_FolderPicker> {
       ),
     );
   }
+}
+
+class _ExtraFolders extends StatefulWidget {
+  const _ExtraFolders();
+  @override
+  State<_ExtraFolders> createState() => _ExtraFoldersState();
+}
+
+class _ExtraFoldersState extends State<_ExtraFolders> {
+  List<String> _folders = [];
+
+  @override
+  void initState() {
+    super.initState();
+    FolderVideos.folders().then((value) {
+      if (mounted) setState(() => _folders = value);
+    });
+  }
+
+  Future<void> _save(List<String> folders) async {
+    await FolderVideos.setFolders(folders);
+    if (mounted) setState(() => _folders = folders);
+  }
+
+  Future<void> _add() async {
+    if (!await FolderVideos.hasAccess()) {
+      await FolderVideos.requestAccess();
+      return;
+    }
+    final path = await FolderVideos.pickFolder();
+    if (path != null && !_folders.contains(path)) {
+      await _save([..._folders, path]);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Extra folders')),
+    body: ListView(
+      children: [
+        const Padding(
+          padding: EdgeInsets.all(16),
+          child: Text(
+            'Videos under .nomedia or dot folders inside these folders are '
+            'added. The first tap on Add asks for All files access; tap Add '
+            'again after allowing it. Close and reopen the app to load changes.',
+          ),
+        ),
+        for (final folder in _folders)
+          ListTile(
+            title: Text(folder),
+            trailing: IconButton(
+              icon: const Icon(Icons.close),
+              onPressed: () => _save([..._folders]..remove(folder)),
+            ),
+          ),
+        ListTile(
+          leading: const Icon(Icons.add),
+          title: const Text('Add folder'),
+          onTap: _add,
+        ),
+      ],
+    ),
+  );
 }

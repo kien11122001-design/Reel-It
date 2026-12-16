@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:video_player/video_player.dart';
 
+import '../services/folder_videos.dart';
 import '../services/collections_store.dart';
 import '../services/likes_store.dart';
 import '../services/playback_store.dart';
@@ -381,7 +382,9 @@ class _VideoFeedPageState extends State<VideoFeedPage>
       }
       if (!wanted()) return;
       if (request.player == null) {
-        final file = await asset.file;
+        final file = FolderVideos.isFile(id)
+            ? FolderVideos.file(id)
+            : await asset.file;
         if (!wanted()) return;
         if (file == null) throw StateError('Video unavailable');
         final fallback = VideoPlayerController.file(file);

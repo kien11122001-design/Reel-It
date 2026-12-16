@@ -14,6 +14,7 @@ import 'pages/settings_page.dart';
 import 'pages/video_feed_page.dart';
 import 'services/catalog_source.dart';
 import 'services/collections_store.dart';
+import 'services/folder_videos.dart';
 import 'services/library_database.dart';
 import 'services/likes_store.dart';
 import 'services/playback_store.dart';
@@ -272,11 +273,15 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         setState(() => _hasPermission = false);
         return;
       }
-      if (_fullAccess &&
+      final hasFolders = (await FolderVideos.folders()).isNotEmpty;
+      if (!hasFolders &&
+          !FolderVideos.dirty &&
+          _fullAccess &&
           permission.isAuth &&
           !await CatalogSource.hasChanges(_database!)) {
         return;
       }
+      FolderVideos.dirty = false;
       _fullAccess = permission.isAuth;
       final updated = await _libraryService.loadCatalog(
         order,
@@ -365,14 +370,21 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     final renamed = await _libraryService.renameVideo(asset, newName);
     if (!renamed || !mounted) return false;
 
-    final updated = await _libraryService.refreshAsset(asset.id);
+    final AssetEntity? updated;
+    if (FolderVideos.isFile(asset.id)) {
+      updated = await _moveFolderVideo(asset, newName.trim());
+    } else {
+      updated = await _libraryService.refreshAsset(asset.id);
+    }
     if (!mounted) return true;
 
     if (updated != null) {
       // The plugin can omit the path on older Android versions after a rename.
       final renamedAsset = updated.copyWith(relativePath: asset.relativePath);
       final replaced = _videos
-          .map((v) => v.id == asset.id ? renamedAsset : v)
+          .map(
+            (v) => v.id == asset.id || v.id == updated!.id ? renamedAsset : v,
+          )
           .toList(growable: false);
       final sorted = _sortStore.sortOrder == VideoSortOrder.name
           ? await _libraryService.sortVideos(replaced, VideoSortOrder.name)
@@ -381,6 +393,46 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       setState(() => _catalog.value = sorted);
     }
     return true;
+  }
+
+  // A folder video's id is its path, so carry likes and history across.
+  Future<AssetEntity> _moveFolderVideo(AssetEntity asset, String name) async {
+    final old = asset.title ?? '';
+    final dot = old.lastIndexOf('.');
+    final ext = dot > 0 ? old.substring(dot) : '';
+    final title = name.toLowerCase().endsWith(ext.toLowerCase())
+        ? name
+        : '$name$ext';
+    final id = 'file:${FolderVideos.file(asset.id).parent.path}/$title';
+    final db = _database!;
+    for (final table in ['likes', 'members', 'history']) {
+      await db.update(
+        table,
+        {'id': id},
+        where: 'id = ?',
+        whereArgs: [asset.id],
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    final moved = catalogAsset({
+      'id': id,
+      'title': title,
+      'created': asset.createDateSecond,
+      'modified': asset.modifiedDateSecond,
+      'duration': asset.duration,
+      'width': asset.width,
+      'height': asset.height,
+      'folder': asset.relativePath,
+      'mime': asset.mimeType,
+    });
+    // Publish the new id before the stores notify their listeners.
+    _catalog.value = [
+      for (final v in _videos) v.id == asset.id ? moved : v,
+    ];
+    await _likesStore.load(database: db);
+    await _collectionsStore.load(database: db);
+    await _playback.load(db);
+    return moved;
   }
 
   Future<bool> _deleteVideo(AssetEntity asset) async {

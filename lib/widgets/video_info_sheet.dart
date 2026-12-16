@@ -1,5 +1,6 @@
 import 'package:intl/intl.dart' show Bidi;
 import 'package:material_ui/material_ui.dart';
+import '../services/folder_videos.dart';
 import 'package:photo_manager/photo_manager.dart';
 
 /// Displays all metadata for [asset] (name, date, source, length, size, resolution),
@@ -100,7 +101,9 @@ Future<void> showVideoInfoSheet(
                 value: length,
               ),
               FutureBuilder<int>(
-                future: asset.fileSize,
+                future: FolderVideos.isFile(asset.id)
+                    ? FolderVideos.file(asset.id).length()
+                    : asset.fileSize,
                 builder: (context, snapshot) {
                   final sizeText = snapshot.hasData
                       ? _formatBytes(snapshot.data!)

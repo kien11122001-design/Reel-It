@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -6,6 +7,7 @@ import 'package:photo_manager/photo_manager.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'catalog_source.dart';
+import 'folder_videos.dart';
 import 'sort_store.dart';
 import 'video_index.dart';
 
@@ -87,7 +89,10 @@ class VideoLibraryService {
   /// and only reconcile the IDs that Android reported as deleted.
   Future<Set<String>> deleteVideos(Set<String> ids) async {
     final deleted = <String>{};
-    final requested = ids.toList();
+    for (final id in ids.where(FolderVideos.isFile)) {
+      if (await deleteVideo(id)) deleted.add(id);
+    }
+    final requested = ids.where((id) => !FolderVideos.isFile(id)).toList();
     for (var i = 0; i < requested.length; i += 500) {
       final batch = requested.sublist(i, min(i + 500, requested.length));
       try {
@@ -116,6 +121,19 @@ class VideoLibraryService {
       final ext = currentTitle.substring(dotIndex);
       if (!trimmed.toLowerCase().endsWith(ext.toLowerCase())) {
         finalName = '$trimmed$ext';
+      }
+    }
+
+    if (FolderVideos.isFile(asset.id)) {
+      if (finalName.contains('/')) return false;
+      final file = FolderVideos.file(asset.id);
+      final target = '${file.parent.path}/$finalName';
+      try {
+        if (await File(target).exists()) return false;
+        await file.rename(target);
+        return true;
+      } on FileSystemException {
+        return false;
       }
     }
 
@@ -206,6 +224,11 @@ class VideoLibraryService {
       return _fallbackCatalog(order, publish);
     } on MissingPluginException {
       return _fallbackCatalog(order, publish);
+    }
+    for (final row in await FolderVideos.scan()) {
+      final video = catalogAsset(row);
+      _fileSizeCache[video.id] = row['bytes'] as int;
+      videos.add(video);
     }
     // Apply exact case folding and date tie breaks once the scan completes.
     return sortVideos(videos, order);
@@ -342,6 +365,15 @@ class VideoLibraryService {
   /// Permanently deletes a local video by [assetId] from the device.
   /// Returns `true` if the OS confirmed deletion.
   Future<bool> deleteVideo(String assetId) async {
+    if (FolderVideos.isFile(assetId)) {
+      try {
+        await FolderVideos.file(assetId).delete();
+        _fileSizeCache.remove(assetId);
+        return true;
+      } on FileSystemException {
+        return false;
+      }
+    }
     var deleted = false;
     try {
       deleted =

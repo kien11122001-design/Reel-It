@@ -2,6 +2,8 @@ import 'dart:typed_data';
 
 import 'package:photo_manager/photo_manager.dart';
 
+import 'folder_videos.dart';
+
 typedef _Key = (String, int?, int);
 
 /// LRU budget applies to encoded thumbnails. Flutter manages decoded images.
@@ -33,7 +35,9 @@ class ThumbnailCache {
   }
 
   Future<Uint8List?> _fetch(AssetEntity asset, int size, _Key key) async {
-    final bytes = await asset.thumbnailDataWithSize(ThumbnailSize.square(size));
+    final bytes = FolderVideos.isFile(asset.id)
+        ? await FolderVideos.thumbnail(asset.id, size)
+        : await asset.thumbnailDataWithSize(ThumbnailSize.square(size));
     if (bytes == null || bytes.isEmpty || bytes.length > maxBytes) return bytes;
     while (_bytes + bytes.length > maxBytes) {
       _bytes -= _entries.remove(_entries.keys.first)!.length;
