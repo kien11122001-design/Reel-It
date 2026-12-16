@@ -16,6 +16,13 @@ jobs:
           flutter-version: 3.50.3
           channel: stable
           cache: true
+      - name: Use my signing key
+        env:
+          KEYSTORE: ${{ secrets.DEBUG_KEYSTORE }}
+        run: |
+          test -n "$KEYSTORE" || { echo "Add the DEBUG_KEYSTORE secret first"; exit 1; }
+          mkdir -p ~/.android
+          echo "$KEYSTORE" | base64 -d > ~/.android/debug.keystore
       - run: flutter pub get
       - run: flutter build apk --release --split-per-abi
       - uses: actions/upload-artifact@v6
