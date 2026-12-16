@@ -12,6 +12,10 @@ import android.os.Build
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.WindowManager
+import android.os.Environment
+import android.provider.DocumentsContract
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -24,11 +28,31 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     companion object {
         private const val REQUEST_RENAME = 4081
+        private const val REQUEST_FOLDER = 4082
         private const val CHANNEL = "com.example.tiktok_video_gallery/media_actions"
     }
 
     private data class Rename(val uri: Uri, val name: String, val result: MethodChannel.Result)
     private var pendingRename: Rename? = null
+    private var pendingFolder: MethodChannel.Result? = null
+    private val folderVideos by lazy { FolderVideos(applicationContext) }
+    private val folderWorker = Executors.newFixedThreadPool(2)
+    private val scanWorker = Executors.newSingleThreadExecutor()
+
+    // "primary:Movies/x" or "1234-ABCD:x" from the system picker to a real path.
+    private fun treePath(uri: Uri): String? {
+        val id = DocumentsContract.getTreeDocumentId(uri)
+        if (uri.authority != "com.android.externalstorage.documents") return null
+        val volume = id.substringBefore(':')
+        val root = if (volume == "primary") Environment.getExternalStorageDirectory().path
+        else "/storage/$volume"
+        return File(root, id.substringAfter(':', "")).path
+    }
+
+    private fun shareUri(id: String): Uri =
+        if (id.startsWith("file:")) FileProvider.getUriForFile(
+            this, "$packageName.share", File(id.removePrefix("file:")))
+        else ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id.toLong())
 
     private fun rename(request: Rename, canPrompt: Boolean = true) {
         libraryWorker.execute {
@@ -76,6 +100,13 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQUEST_FOLDER) {
+            val uri = data?.data
+            pendingFolder?.success(
+                if (resultCode == RESULT_OK && uri != null) treePath(uri) else null)
+            pendingFolder = null
+            return
+        }
         if (requestCode != REQUEST_RENAME) {
             super.onActivityResult(requestCode, resultCode, data)
             return
@@ -102,12 +133,15 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun previewFrame(session: Int, id: Long, positionMs: Long): ByteArray? {
+    private fun previewFrame(session: Int, id: String, positionMs: Long): ByteArray? {
         if (previewSession != session) {
             closePreview()
             retriever = MediaMetadataRetriever()
-            val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
-            retriever!!.setDataSource(this, uri)
+            if (id.startsWith("file:")) {
+                retriever!!.setDataSource(id.removePrefix("file:"))
+            } else {
+                retriever!!.setDataSource(this, shareUri(id))
+            }
             previewSession = session
         }
         val reader = retriever ?: return null
@@ -140,6 +174,8 @@ class MainActivity : FlutterActivity() {
         pendingRename = null
         previewWorker.execute { closePreview() }
         previewWorker.shutdown()
+        folderWorker.shutdown()
+        scanWorker.shutdown()
         libraryWorker.execute { catalog.close() }
         libraryWorker.shutdown()
         super.onDestroy()
@@ -220,9 +256,7 @@ class MainActivity : FlutterActivity() {
                             val ids = call.argument<List<String>>("ids")
                                 ?: listOfNotNull(call.argument<String>("id"))
                             require(ids.isNotEmpty())
-                            val videos = ids.mapTo(ArrayList()) {
-                                ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, it.toLong())
-                            }
+                            val videos = ids.mapTo(ArrayList()) { shareUri(it) }
                             val multiple = videos.size > 1
                             val shareIntent = Intent(if (multiple) Intent.ACTION_SEND_MULTIPLE else Intent.ACTION_SEND).apply {
                                 type = "video/*"
@@ -289,7 +323,7 @@ class MainActivity : FlutterActivity() {
 
                     "getVideoFrame" -> {
                         val session = call.argument<Int>("session")
-                        val id = call.argument<String>("id")?.toLongOrNull()
+                        val id = call.argument<String>("id")
                         val ms = call.argument<Number>("positionMs")?.toLong()
                         if (session == null || id == null || ms == null) {
                             result.success(null)
@@ -306,6 +340,42 @@ class MainActivity : FlutterActivity() {
                     "endFrameSession" -> previewWorker.execute {
                         if (previewSession == call.arguments) closePreview()
                         result.success(null)
+                    }
+
+                    "hasAllFiles" -> result.success(
+                        Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager())
+
+                    "requestAllFiles" -> {
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            startActivity(Intent(
+                                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                Uri.parse("package:$packageName")))
+                        }
+                        result.success(null)
+                    }
+
+                    "pickFolder" -> {
+                        if (pendingFolder != null) {
+                            result.success(null)
+                        } else {
+                            pendingFolder = result
+                            startActivityForResult(
+                                Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_FOLDER)
+                        }
+                    }
+
+                    "scanFolders" -> scanWorker.execute {
+                        try {
+                            result.success(folderVideos.scan(
+                                call.argument<List<String>>("folders") ?: emptyList()))
+                        } catch (e: Exception) {
+                            result.error("folder_scan", e.message, null)
+                        }
+                    }
+
+                    "fileThumbnail" -> folderWorker.execute {
+                        val path = call.argument<String>("path")!!
+                        result.success(folderVideos.thumbnail(path, call.argument<Int>("size")!!))
                     }
 
                     else -> result.notImplemented()
